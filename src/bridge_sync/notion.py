@@ -1,16 +1,36 @@
 """Notion REST client (stdlib urllib). Raises NotionError; never exits the process."""
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
 NOTION_VERSION = "2022-06-28"
 API = "https://api.notion.com/v1"
 MAX_CHILDREN_PER_CALL = 100
+MAX_ATTEMPTS = 5
 
 
 class NotionError(Exception):
     pass
+
+
+def _retry_after_seconds(err, body_text, attempt):
+    """Return Notion's requested cooldown in seconds, falling back to exponential backoff."""
+    header = err.headers.get("Retry-After") if err.headers else None
+    if header:
+        try:
+            return max(float(header), 0.5)
+        except ValueError:
+            pass
+    try:
+        payload = json.loads(body_text)
+        raw = payload.get("additional_data", {}).get("retry_after")
+        if raw is not None:
+            return max(float(raw), 0.5)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return float(2 ** attempt)
 
 
 def api_request(method, path, body=None):
@@ -20,7 +40,7 @@ def api_request(method, path, body=None):
     url = f"{API}{path}"
     data = json.dumps(body).encode() if body is not None else None
 
-    for attempt in range(3):
+    for attempt in range(MAX_ATTEMPTS):
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Authorization", f"Bearer {token}")
         req.add_header("Notion-Version", NOTION_VERSION)
@@ -29,9 +49,14 @@ def api_request(method, path, body=None):
             with urllib.request.urlopen(req) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            raise NotionError(f"Notion API error {e.code} on {method} {path}: {e.read().decode()}")
+            body_text = e.read().decode()
+            if e.code == 429 and attempt < MAX_ATTEMPTS - 1:
+                # Honor Notion's Retry-After window so burst pushes don't abort mid-sync.
+                time.sleep(_retry_after_seconds(e, body_text, attempt))
+                continue
+            raise NotionError(f"Notion API error {e.code} on {method} {path}: {body_text}")
         except urllib.error.URLError as e:
-            if attempt == 2:
+            if attempt == MAX_ATTEMPTS - 1:
                 raise NotionError(f"Network error on {method} {path}: {e.reason}")
 
 

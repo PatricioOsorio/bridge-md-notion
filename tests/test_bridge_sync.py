@@ -181,6 +181,79 @@ class TestBridgeSync(unittest.TestCase):
             with self.assertRaises(ValueError):
                 commands.check()
 
+    def test_api_request_retries_on_429_respecting_retry_after(self):
+        import io
+        import json
+        import os
+        import urllib.error
+        from unittest.mock import patch
+        from bridge_sync import notion
+
+        def make_429(headers=None, body=None):
+            raw = json.dumps(body or {}).encode()
+            return urllib.error.HTTPError(
+                "https://api.notion.com/v1/pages/123",
+                429,
+                "Too Many Requests",
+                hdrs=headers or {},
+                fp=io.BytesIO(raw),
+            )
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        sleeps = []
+        side_effects = [
+            make_429(headers={"Retry-After": "4"}),
+            make_429(body={"additional_data": {"retry_after": "2"}}),
+            FakeResp(),
+        ]
+        with patch.dict(os.environ, {"NOTION_TOKEN": "test-token"}), \
+             patch("urllib.request.urlopen", side_effect=side_effects), \
+             patch("time.sleep", side_effect=sleeps.append):
+            res = notion.api_request("GET", "/pages/123")
+
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(sleeps, [4.0, 2.0])
+
+    def test_api_request_raises_on_non_429_and_exhausted_429(self):
+        import io
+        import os
+        import urllib.error
+        from unittest.mock import patch
+        from bridge_sync import notion
+
+        def make_http_err(code):
+            return urllib.error.HTTPError(
+                "https://api.notion.com/v1/pages/123",
+                code,
+                "Err",
+                hdrs={},
+                fp=io.BytesIO(b'{"code": "err"}'),
+            )
+
+        with patch.dict(os.environ, {"NOTION_TOKEN": "test-token"}), \
+             patch("urllib.request.urlopen", side_effect=[make_http_err(400)]):
+            with self.assertRaises(notion.NotionError):
+                notion.api_request("GET", "/pages/123")
+
+        sleeps = []
+        exhausted = [make_http_err(429) for _ in range(notion.MAX_ATTEMPTS)]
+        with patch.dict(os.environ, {"NOTION_TOKEN": "test-token"}), \
+             patch("urllib.request.urlopen", side_effect=exhausted), \
+             patch("time.sleep", side_effect=sleeps.append):
+            with self.assertRaises(notion.NotionError):
+                notion.api_request("GET", "/pages/123")
+
+        self.assertEqual(len(sleeps), notion.MAX_ATTEMPTS - 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,7 +50,7 @@ blocks_to_md(blocks, lambda _: rows)   # el test pasa filas fijas
 `config.py` no asume la ubicación del paquete instalable, sino que resuelve el directorio de trabajo del usuario (`get_project_root()`), buscando ahí el `.env` y el `notion_pages.json`.
 
 ### 3. `push` es destructivo, con red de seguridad
-Notion no tiene un update parcial cómodo para el cuerpo de una página, así que `push` borra todos los bloques hijos y los recrea. Antes de borrar, `commands.push` vuelca el estado actual de Notion a `.notion-backups/<page>-<timestamp>.md` (gitignored).
+Notion no tiene un update parcial cómodo para el cuerpo de una página, así que `push` borra todos los bloques hijos y los recrea. Antes de borrar, `commands.push` vuelca el estado actual de Notion a `.notion-backups/<page>-<timestamp>.md` (gitignored). `notion.api_request()` reintenta automáticamente respuestas HTTP `429` (`rate_limited`) respetando `Retry-After` (límite Notion ~3 req/s; evitar correr múltiples `push` en paralelo).
 
 ### 4. Traducción de links en los bordes
 Notion enlaza por URL (`https://www.notion.so/<id>`), Obsidian por nombre de archivo (`[[semana-13]]`). `notion_pages.json` relaciona ambos mundos y `links.LinkMap` traduce sobre la marcha:
